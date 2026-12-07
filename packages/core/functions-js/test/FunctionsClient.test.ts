@@ -47,4 +47,63 @@ describe('FunctionsClient', () => {
       expect(addedFn).toBe(removedFn)
     })
   })
+
+  describe('invoke – ReadableStream body', () => {
+    const okFetch = () =>
+      jest.fn().mockResolvedValue({
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: () => Promise.resolve({ ok: true }),
+      })
+
+    const makeStream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('chunk'))
+          controller.close()
+        },
+      })
+
+    it('sends the stream as-is instead of JSON-serializing it', async () => {
+      const mockFetch = okFetch()
+      const client = new FunctionsClient('http://localhost', { customFetch: mockFetch })
+      const stream = makeStream()
+
+      await client.invoke('test-fn', { body: stream })
+
+      const init = mockFetch.mock.calls[0][1]
+      expect(init.body).toBe(stream)
+      expect(init.headers['Content-Type']).toBe('application/octet-stream')
+      // Required by the Fetch spec (and enforced by Node's fetch) for streaming request bodies.
+      expect(init.duplex).toBe('half')
+    })
+
+    it('keeps a caller-supplied Content-Type for a stream body', async () => {
+      const mockFetch = okFetch()
+      const client = new FunctionsClient('http://localhost', { customFetch: mockFetch })
+      const stream = makeStream()
+
+      await client.invoke('test-fn', {
+        body: stream,
+        headers: { 'content-type': 'application/x-ndjson' },
+      })
+
+      const init = mockFetch.mock.calls[0][1]
+      expect(init.body).toBe(stream)
+      expect(init.headers['content-type']).toBe('application/x-ndjson')
+      expect(init.headers['Content-Type']).toBeUndefined()
+      expect(init.duplex).toBe('half')
+    })
+
+    it('does not set duplex for non-stream bodies', async () => {
+      const mockFetch = okFetch()
+      const client = new FunctionsClient('http://localhost', { customFetch: mockFetch })
+
+      await client.invoke('test-fn', { body: { name: 'Ada' } })
+
+      const init = mockFetch.mock.calls[0][1]
+      expect(init.body).toBe('{"name":"Ada"}')
+      expect(init).not.toHaveProperty('duplex')
+    })
+  })
 })

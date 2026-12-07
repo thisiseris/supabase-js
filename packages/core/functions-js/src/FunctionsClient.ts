@@ -92,7 +92,7 @@ export class FunctionsClient {
    *   for the signed-in user's JWT (or a custom auth token) — when there is no session, a
    *   new-format API key (`sb_publishable_…` / `sb_secret_…`) is not sent as a Bearer token.
    * - Invoke params generally match the [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) spec.
-   * - When you pass in a body to your function, we automatically attach the Content-Type header for `Blob`, `ArrayBuffer`, `File`, `FormData` and `String`. If it doesn't match any of these types we assume the payload is `json`, serialize it and attach the `Content-Type` header as `application/json`. You can override this behavior by passing in a `Content-Type` header of your own.
+   * - When you pass in a body to your function, we automatically attach the Content-Type header for `Blob`, `ArrayBuffer`, `File`, `ReadableStream`, `FormData` and `String`. If it doesn't match any of these types we assume the payload is `json`, serialize it and attach the `Content-Type` header as `application/json`. You can override this behavior by passing in a `Content-Type` header of your own.
    * - Responses are automatically parsed as `json`, `blob` and `form-data` depending on the `Content-Type` header sent by your function. Responses are parsed as `text` by default.
    *
    * @example Basic invocation
@@ -227,8 +227,14 @@ export class FunctionsClient {
       // regardless of casing — otherwise the SDK injects a second, conflicting Content-Type.
       const hasContentTypeHeader =
         !!headers && Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')
+      const isStreamBody =
+        typeof ReadableStream !== 'undefined' && functionArgs instanceof ReadableStream
       if (functionArgs && !hasContentTypeHeader) {
-        if (
+        if (isStreamBody) {
+          // Stream the bytes through untouched; JSON-serializing a stream would send "{}".
+          _headers['Content-Type'] = 'application/octet-stream'
+          body = functionArgs
+        } else if (
           (typeof Blob !== 'undefined' && functionArgs instanceof Blob) ||
           functionArgs instanceof ArrayBuffer
         ) {
@@ -252,6 +258,7 @@ export class FunctionsClient {
       } else {
         if (
           functionArgs &&
+          !isStreamBody &&
           typeof functionArgs !== 'string' &&
           !(typeof Blob !== 'undefined' && functionArgs instanceof Blob) &&
           !(functionArgs instanceof ArrayBuffer) &&
@@ -281,7 +288,7 @@ export class FunctionsClient {
         }
       }
 
-      const response = await this.fetch(url.toString(), {
+      const init: RequestInit & { duplex?: 'half' } = {
         method: method || 'POST',
         // headers priority is (high to low):
         // 1. invoke-level headers
@@ -290,7 +297,14 @@ export class FunctionsClient {
         headers: { ..._headers, ...this.headers, ...headers },
         body,
         signal: effectiveSignal,
-      }).catch((fetchError) => {
+      }
+      if (isStreamBody) {
+        // The Fetch spec requires `duplex: 'half'` for streaming request bodies;
+        // Node's fetch throws without it.
+        init.duplex = 'half'
+      }
+
+      const response = await this.fetch(url.toString(), init).catch((fetchError) => {
         throw new FunctionsFetchError(fetchError)
       })
 
